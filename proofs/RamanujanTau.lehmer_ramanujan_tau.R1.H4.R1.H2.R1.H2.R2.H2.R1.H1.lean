@@ -8,11 +8,13 @@ import Mathlib.NumberTheory.ModularForms.LevelOne.GradedRing
 import Mathlib.RingTheory.PowerSeries.Derivative
 import Mathlib.NumberTheory.ArithmeticFunction.Misc
 
-/-!
+/-
 The weight-twelve Eisenstein identity and parity of a cubic convolution
 give the prime coefficient modulo 64. The square of the same divisor series
 and the logarithmic derivative give the coefficient modulo 9. The congruences modulo 5 and 7 follow
 from the logarithmic derivative of the Euler product and Eisenstein identities.
+Euclidean subtraction evaluates the convolution of two fifth-power divisor sums
+modulo 25 and 2048. This forces a prime zero to be −1 modulo 25 and 512.
 -/
 
 /-
@@ -83,7 +85,6 @@ lemma analytic_limit :
     rw [ModularForm.discriminant_cuspFunction_eqOn hz]
     exact congrArg (z * ·) ((ModularForm.multipliable_one_sub_pow (q := z)
       (by simpa using hz)).tprod_pow 24).symm
-
 
 lemma derivative_limit {P : ℕ → ℂ[X]} {f : ℂ → ℂ}
     (h : TendstoLocallyUniformlyOn (fun N z => (P N).eval z) f atTop (Metric.ball 0 1))
@@ -1108,14 +1109,580 @@ theorem tau_mod_nine {p : ℕ} (hp : p.Prime) (hr : p % 3 = 2) :
 
 end LehmerNine
 
-private lemma lower_bound {p : ℕ} (hp : p.Prime) (hr : p % 1990080 = 1990079)
-    (h7 : p % 7 = 3 ∨ p % 7 = 5 ∨ p % 7 = 6) : 13930559 ≤ p := by
+namespace LehmerConvolution
+
+open PowerSeries ArithmeticFunction RamanujanTau LehmerEisenstein LehmerEuler
+open UpperHalfPlane ModularForm EisensteinSeries RamanujanWeight12 RamanujanCongruence
+open scoped MatrixGroups
+
+def S (n : ℕ) : ℕ := ∑ i ∈ Finset.range (n+1), sigma 5 i * sigma 5 (n-i)
+
+lemma coeff_square (n : ℕ) : ((divisorSeries 5)^2).coeff n = (S n : ℤ) := by
+  rw [pow_two, coeff_mul, Finset.Nat.sum_antidiagonal_eq_sum_range_succ_mk]
+  simp [divisorSeries, S]
+
+theorem identity {n : ℕ} (hn : n ≠ 0) : 756 * τ n =
+    65 * (sigma 11 n : ℤ) + 691 * (sigma 5 n : ℤ) - 174132 * (S n : ℤ) := by
+  have hE := congrArg (fun P : PowerSeries ℂ => P.coeff n) E12_rel_qExpansion
+  have hJ := congrArg (fun P : PowerSeries ℂ => P.coeff n) E4cube_sub_E6sq_qExpansion
+  simp only [coeff_add', coeff_sub', coeff_smul, smul_eq_mul, E12_qExpansion_coeff hn,
+    LehmerBridge.qExpansion_coeff] at hE hJ
+  have h6 : 691 * ((qExpansion 1 E₆)^2).coeff n =
+      65520 * (sigma 11 n : ℂ) - 762048 * (τ n : ℂ) := by linear_combination -hE - 441*hJ
+  have hi : series 5 (-504)^2 = 1 - C (1008 : ℤ) * divisorSeries 5 +
+      C (254016 : ℤ) * (divisorSeries 5)^2 := by
+    simp only [series, map_neg, map_ofNat]
+    ring
+  rw [← map_six, ← map_pow, coeff_map, hi, map_add, map_sub, coeff_one, if_neg hn,
+    coeff_C_mul, coeff_C_mul, coeff_square] at h6
+  simp only [divisorSeries, coeff_mk, Int.coe_castRingHom] at h6
+  push_cast at h6
+  exact_mod_cast (show 756 * (τ n : ℂ) = 65 * (sigma 11 n : ℂ) + 691 * (sigma 5 n : ℂ)
+      - 174132 * (S n : ℂ) by linear_combination h6 / 1008)
+
+end LehmerConvolution
+
+/- Write the convolution as a sum over positive solutions of ax+by=p.
+The shear (a,b,x,y) ↦ (a,b+a,x−y,y) matches x>y with a<b. Symmetry
+gives the other two triangles. Primality forces x=y=1 or a=b=1 on
+the two diagonals, leaving a single sum along a+b=p. -/
+
+namespace LehmerSums
+
+open Finset ArithmeticFunction
+
+abbrev Quad := ℕ × ℕ × ℕ × ℕ
+
+def solutions (p : ℕ) : Finset Quad :=
+  let I := Icc 1 p
+  (I ×ˢ I ×ˢ I ×ˢ I).filter (fun ⟨a,b,x,y⟩ => a*x+b*y=p)
+
+lemma mem_solutions {p a b x y : ℕ} :
+    (a,b,x,y) ∈ solutions p ↔ 0 < a ∧ 0 < b ∧ 0 < x ∧ 0 < y ∧ a*x+b*y=p := by
+  simp only [solutions, mem_filter, mem_product, mem_Icc]
+  constructor
+  · omega
+  · rintro ⟨ha,hb,hx,hy,_⟩
+    have := Nat.le_mul_of_pos_right a hx
+    have := Nat.le_mul_of_pos_right b hy
+    have := Nat.le_mul_of_pos_left x ha
+    have := Nat.le_mul_of_pos_left y hb
+    omega
+
+variable {R : Type} [CommRing R]
+
+def wt (c : R) (a b : ℕ) : R := c * ((a:R)^5*(b:R)^5)
+
+lemma split_sum {s : Finset Quad} (u v : Quad → ℕ) (f : Quad → R) :
+    ∑ i ∈ s, f i =
+      (∑ i ∈ s with u i < v i, f i) + (∑ i ∈ s with v i < u i, f i) +
+      (∑ i ∈ s with u i = v i, f i) := by
+  simp only [sum_filter, ← sum_add_distrib]
+  apply sum_congr rfl
+  intro i _
+  split_ifs <;> first | omega | simp_all
+
+lemma swap_sum (p : ℕ) (u v : Quad → ℕ)
+    (hu : ∀ a b x y, u (a,b,x,y) = v (b,a,y,x))
+    (f : ℕ → ℕ → R) (hf : ∀ a b, f a b = f b a) :
+    (∑ i ∈ solutions p with u i < v i, f i.1 i.2.1) =
+      ∑ i ∈ solutions p with v i < u i, f i.1 i.2.1 := by
+  let flip := fun (i : Quad) => (i.2.1,i.1,i.2.2.2,i.2.2.1)
+  have h (i : Quad) : flip i ∈ solutions p ↔ i ∈ solutions p := by
+    rcases i with ⟨a,b,x,y⟩
+    simp only [flip, mem_solutions]
+    omega
+  refine sum_bij' (fun i _ => flip i) (fun i _ => flip i) ?_ ?_
+    (by intros; rfl) (by intros; rfl) (fun i _ => hf _ _)
+  · rintro ⟨a,b,x,y⟩ hi
+    rw [mem_filter, h]
+    exact ⟨(mem_filter.mp hi).1, by simpa only [flip, hu] using (mem_filter.mp hi).2⟩
+  · rintro ⟨a,b,x,y⟩ hi
+    rw [mem_filter, h]
+    exact ⟨(mem_filter.mp hi).1, by simpa only [flip, hu] using (mem_filter.mp hi).2⟩
+
+variable (c : R) (q : ℕ → ℕ → R)
+
+/-- Euclidean shear exchanges the two triangular regions. We only need the doubled
+difference, since the complementary triangle has the same sum. -/
+lemma shear (p : ℕ) (ho : p % 2 = 1)
+    (hd : ∀ a b : ℕ, a % 2 = 1 ∨ b % 2 = 1 →
+      2 * q a (b+a) - 2 * q a b = 2 * wt c a (b+a)) :
+    2 * (∑ i ∈ solutions p with i.2.2.2 < i.2.2.1, q i.1 i.2.1) =
+    2 * ∑ i ∈ solutions p with i.1 < i.2.1, (q i.1 i.2.1 - wt c i.1 i.2.1) := by
+  rw [mul_sum, mul_sum]
+  refine sum_bij' (fun ⟨a,b,x,y⟩ _ => (a,b+a,x-y,y))
+    (fun ⟨a,b,x,y⟩ _ => (a,b-a,x+y,y)) ?_ ?_ ?_ ?_ ?_
+  · rintro ⟨a,b,x,y⟩ hi
+    have hi2 := (mem_filter.mp hi).2
+    dsimp only at hi2
+    have hi1 := mem_solutions.mp (mem_filter.mp hi).1
+    simp only [mem_filter, mem_solutions]
+    rw [Nat.mul_sub, add_mul]
+    have := Nat.mul_le_mul_left a hi2.le
+    omega
+  · rintro ⟨a,b,x,y⟩ hi
+    have hi2 := (mem_filter.mp hi).2
+    dsimp only at hi2
+    have hi1 := mem_solutions.mp (mem_filter.mp hi).1
+    simp only [mem_filter, mem_solutions]
+    rw [Nat.sub_mul, mul_add]
+    have := Nat.mul_le_mul_right y hi2.le
+    omega
+  · rintro ⟨a,b,x,y⟩ hi
+    have hi2 := (mem_filter.mp hi).2
+    dsimp only at hi2
+    simp only [Prod.mk.injEq, true_and, and_true]
+    omega
+  · rintro ⟨a,b,x,y⟩ hi
+    have hi2 := (mem_filter.mp hi).2
+    dsimp only at hi2
+    simp only [Prod.mk.injEq, true_and, and_true]
+    omega
+  · rintro ⟨a,b,x,y⟩ hi
+    have he := (mem_solutions.mp (mem_filter.mp hi).1).2.2.2.2
+    have hor : a % 2 = 1 ∨ b % 2 = 1 := by
+      by_contra! h
+      rw [← he, Nat.add_mod, Nat.mul_mod, Nat.mul_mod b y,
+        show a % 2 = 0 by omega, show b % 2 = 0 by omega] at ho
+      simp at ho
+    dsimp only
+    linear_combination -(hd a b hor)
+
+lemma equal_factors {p a b c : ℕ} (hp : p.Prime) (ha : 0 < a) (hb : 0 < b)
+    (h : a*c+b*c=p) : c = 1 ∧ a+b=p := by
+  rw [← add_mul] at h
+  have hd : c ∣ p := ⟨a+b, by rw [mul_comm]; exact h.symm⟩
+  rcases hp.eq_one_or_self_of_dvd c hd with hc | hc
+  · simp [hc] at h
+    exact ⟨hc,h⟩
+  · rw [hc] at h
+    have : a+b = 1 := Nat.mul_right_cancel hp.pos (by simpa using h)
+    omega
+
+lemma boundary_xy {p : ℕ} (hp : p.Prime) :
+    (∑ i ∈ solutions p with i.2.2.1 = i.2.2.2, q i.1 i.2.1) =
+    ∑ a ∈ Ico 1 p, q a (p-a) := by
+  have parts {a b x y : ℕ} (h : (a,b,x,y) ∈ (solutions p).filter
+      (fun i => i.2.2.1 = i.2.2.2)) : 0 < a ∧ 0 < b ∧ x = 1 ∧ y = 1 ∧ a+b=p := by
+    simp only [mem_filter, mem_solutions] at h
+    rcases h with ⟨⟨ha,hb,_,_,he⟩,rfl⟩
+    have ht := equal_factors hp ha hb he
+    exact ⟨ha,hb,ht.1,ht⟩
+  refine sum_bij' (fun i _ => i.1) (fun a _ => (a,p-a,1,1)) ?_ ?_ ?_ (by intros; rfl) ?_
+  · rintro ⟨a,b,x,y⟩ h
+    have ht := parts h
+    simp only [mem_Ico]
+    omega
+  · intro a ha
+    have := mem_Ico.mp ha
+    simp [mem_solutions]
+    omega
+  · rintro ⟨a,b,x,y⟩ h
+    have ht := parts h
+    simp only [Prod.mk.injEq, true_and]
+    omega
+  · rintro ⟨a,b,x,y⟩ h
+    have ht := parts h
+    rw [← ht.2.2.2.2, Nat.add_sub_cancel_left]
+
+lemma boundary_ab {p : ℕ} (hp : p.Prime) :
+    (∑ i ∈ solutions p with i.1 = i.2.1, (wt c i.1 i.2.1 - q i.1 i.2.1)) =
+    ((p:R)-1)*(wt c 1 1 - q 1 1) := by
+  have parts {a b x y : ℕ} (h : (a,b,x,y) ∈ (solutions p).filter
+      (fun i => i.1 = i.2.1)) : 0 < x ∧ 0 < y ∧ a = 1 ∧ b = 1 ∧ x+y=p := by
+    simp only [mem_filter, mem_solutions] at h
+    rcases h with ⟨⟨_,_,hx,hy,he⟩,rfl⟩
+    rw [mul_comm _ x, mul_comm _ y] at he
+    have ht := equal_factors hp hx hy he
+    exact ⟨hx,hy,ht.1,ht⟩
+  have ht : (∑ _i ∈ Ico 1 p, (wt c 1 1 - q 1 1)) = ((p:R)-1)*(wt c 1 1 - q 1 1) := by
+    rw [sum_const, nsmul_eq_mul, Nat.card_Ico, Nat.cast_sub hp.one_lt.le, Nat.cast_one]
+  rw [← ht]
+  refine sum_bij' (fun i _ => i.2.2.1) (fun x _ => (1,1,x,p-x)) ?_ ?_ ?_ (by intros; rfl) ?_
+  · rintro ⟨a,b,x,y⟩ h
+    have ht' := parts h
+    simp only [mem_Ico]
+    omega
+  · intro x hx
+    have := mem_Ico.mp hx
+    simp [mem_solutions]
+    omega
+  · rintro ⟨a,b,x,y⟩ h
+    have ht' := parts h
+    simp only [Prod.mk.injEq, true_and]
+    omega
+  · rintro ⟨a,b,x,y⟩ h
+    have ht' := parts h
+    rw [ht'.2.2.1, ht'.2.2.2.1]
+
+lemma total {p : ℕ} (hp : p.Prime) (ho : p % 2 = 1)
+    (hq : ∀ a b, q a b = q b a)
+    (hd : ∀ a b : ℕ, a % 2 = 1 ∨ b % 2 = 1 →
+      2 * q a (b+a) - 2 * q a b = 2 * wt c a (b+a)) :
+    ∑ i ∈ solutions p, wt c i.1 i.2.1 =
+      (∑ a ∈ Ico 1 p, q a (p-a)) + ((p:R)-1)*(wt c 1 1 - q 1 1) := by
+  have hxy := split_sum (s := solutions p) (fun i => i.2.2.1) (fun i => i.2.2.2)
+    (fun i => q i.1 i.2.1)
+  have hab := split_sum (s := solutions p) (fun i => i.1) (fun i => i.2.1)
+    (fun i => wt c i.1 i.2.1 - q i.1 i.2.1)
+  have hqp : ∀ a b, wt c a b - q a b = wt c b a - q b a := by
+    intros; rw [hq]; unfold wt; ring
+  rw [swap_sum p (fun i => i.2.2.1) (fun i => i.2.2.2) (by intros; rfl) q hq,
+    ← two_mul, shear c q p ho hd, boundary_xy q hp] at hxy
+  have hswap := swap_sum p (fun i => i.2.1) (fun i => i.1) (by intros; rfl)
+    (fun a b => wt c a b - q a b) hqp
+  rw [hswap, boundary_ab c q hp] at hab
+  simp only [sum_sub_distrib] at hab hxy
+  linear_combination hab + hxy
+
+lemma conv_sum (p : ℕ) :
+    ∑ i ∈ solutions p, wt c i.1 i.2.1 =
+      c * ((∑ j ∈ range (p+1), sigma 5 j * sigma 5 (p-j) : ℕ) : R) := by
+  have maps : ∀ i ∈ solutions p, i.1*i.2.2.1 ∈ range (p+1) := by
+    rintro ⟨a,b,x,y⟩ h
+    have := mem_solutions.mp h
+    simp only [mem_range]
+    omega
+  rw [← sum_fiberwise_of_maps_to (g := fun i : Quad => i.1*i.2.2.1) maps,
+    Nat.cast_sum, mul_sum]
+  apply sum_congr rfl
+  intro j hj
+  have hj' := mem_range.mp hj
+  have he : c * (↑(sigma 5 j * sigma 5 (p-j)) : R) =
+      ∑ ab ∈ j.divisors ×ˢ (p-j).divisors, wt c ab.1 ab.2 := by
+    simp only [sigma_apply, sum_product, wt, Nat.cast_mul, Nat.cast_sum, Nat.cast_pow]
+    rw [sum_mul, mul_sum]
+    apply sum_congr rfl
+    intro a _
+    rw [mul_sum, mul_sum]
+  rw [he]
+  have left {a b x y : ℕ} (hi : (a,b,x,y) ∈ (solutions p).filter
+      (fun i => i.1*i.2.2.1 = j)) : 0 < a ∧ 0 < b ∧ 0 < x ∧ 0 < y ∧ a*x=j ∧ b*y=p-j := by
+    simp only [mem_filter, mem_solutions] at hi
+    omega
+  have right {a b : ℕ} (hi : (a,b) ∈ j.divisors ×ˢ (p-j).divisors) :
+      0 < a ∧ 0 < b ∧ 0 < j / a ∧ 0 < (p-j) / b ∧ a*(j/a)=j ∧ b*((p-j)/b)=p-j := by
+    simp only [mem_product, Nat.mem_divisors] at hi
+    have h1 := Nat.mul_div_cancel' hi.1.1
+    have h2 := Nat.mul_div_cancel' hi.2.1
+    have hx := Nat.pos_of_ne_zero hi.1.2
+    have hy := Nat.pos_of_ne_zero hi.2.2
+    rw [← h1] at hx
+    rw [← h2] at hy
+    obtain ⟨ha,hx'⟩ := show 0 < a ∧ 0 < j / a from
+      ⟨Nat.pos_of_ne_zero (fun h => by rw [h, zero_mul] at hx; omega),
+        Nat.pos_of_ne_zero (fun h => by rw [h, mul_zero] at hx; omega)⟩
+    obtain ⟨hb,hy'⟩ := show 0 < b ∧ 0 < (p-j) / b from
+      ⟨Nat.pos_of_ne_zero (fun h => by rw [h, zero_mul] at hy; omega),
+        Nat.pos_of_ne_zero (fun h => by rw [h, mul_zero] at hy; omega)⟩
+    exact ⟨ha,hb,hx',hy',h1,h2⟩
+  refine sum_bij' (fun i _ => (i.1,i.2.1)) (fun ab _ => (ab.1,ab.2,j/ab.1,(p-j)/ab.2))
+    ?_ ?_ ?_ (by intros; rfl) (by intros; rfl)
+  · rintro ⟨a,b,x,y⟩ hi
+    obtain ⟨ha,hb,hx,hy,h1,h2⟩ := left hi
+    simp only [mem_product, Nat.mem_divisors]
+    exact ⟨⟨⟨x,h1.symm⟩, by rw [← h1]; positivity⟩,
+      ⟨⟨y,h2.symm⟩, by rw [← h2]; positivity⟩⟩
+  · rintro ⟨a,b⟩ hi
+    have := right hi
+    simp only [mem_filter, mem_solutions]
+    omega
+  · rintro ⟨a,b,x,y⟩ hi
+    obtain ⟨ha,hb,hx,hy,h1,h2⟩ := left hi
+    simp only [Prod.mk.injEq, true_and]
+    constructor
+    · rw [← h1, Nat.mul_div_cancel_left _ ha]
+    · rw [← h2, Nat.mul_div_cancel_left _ hb]
+
+end LehmerSums
+
+namespace LehmerTwentyFive
+
+open Finset LehmerSums
+
+/-- The product (a^5-a)(b^5-b) vanishes modulo 25. Replacing a^5*b^5 by
+a^5*b+a*b^5-a*b gives this symmetric discrete primitive after scaling by 12. -/
+def Q (a b : ZMod 25) : ZMod 25 :=
+  2*(a^6+b^6)+6*(a^5*b+a*b^5)+5*(a^4*b^2+a^2*b^4)-6*(a^2+a*b+b^2)
+
+def P (a b : ZMod 25) : ZMod 25 := 12*(a^5*b^5)
+
+set_option maxRecDepth 4096 in
+lemma diff : ∀ a b : ZMod 25, Q a b - Q a (b-a) = P a b := by decide +kernel
+
+/-- A discrete antiderivative of the boundary polynomial in the first variable.
+The factor three is the inverse of the common denominator 42 modulo 25. -/
+def F (p x : ZMod 25) : ZMod 25 :=
+  3 * (12*x^7 - 42*x^6 + 42*x^5 - 98*x^3 + 126*x^2 - 40*x +
+    84*p^6*x - 126*p^5*x^2 + 126*p^5*x + 70*p^4*x^3 - 105*p^4*x^2 + 35*p^4*x +
+    42*p^2*x^5 - 105*p^2*x^4 + 70*p^2*x^3 - 259*p^2*x - 42*p*x^6 + 126*p*x^5 -
+    105*p*x^4 + 147*p*x^2 - 126*p*x)
+
+set_option maxRecDepth 4096 in
+lemma F_step : ∀ p x : ZMod 25, F p (x+1) - F p x = Q x (p-x) := by decide +kernel
+
+lemma complete {p : ℕ} (hp : p.Prime) (ho : p % 2 = 1) :
+    12 * ((∑ j ∈ range (p+1), ArithmeticFunction.sigma 5 j *
+      ArithmeticFunction.sigma 5 (p-j) : ℕ) : ZMod 25) =
+      F p p - F p 1 + ((p:ZMod 25)-1)*4 := by
+  let q (a b : ℕ) := Q a b
+  have hq : ∀ a b, q a b = q b a := by intros; unfold q Q; ring
+  have hd (a b : ℕ) (_ : a % 2 = 1 ∨ b % 2 = 1) :
+      2 * q a (b+a) - 2 * q a b = 2 * wt 12 a (b+a) := by
+    change 2 * Q a ↑(b+a) - 2 * Q a b = 2 * P a ↑(b+a)
+    rw [← mul_sub, Nat.cast_add, ← diff, add_sub_cancel_right]
+  have hb : ∑ a ∈ Ico 1 p, q a (p-a) = F p p - F p 1 := by
+    have hs := sum_Ico_sub (fun a : ℕ => F p a) hp.one_lt.le
+    rw [Nat.cast_one] at hs
+    rw [← hs]
+    apply sum_congr rfl
+    intro a ha
+    have := mem_Ico.mp ha
+    simp only [q, Nat.cast_sub (by omega : a ≤ p), Nat.cast_add, Nat.cast_one, F_step]
+  have he : wt 12 1 1 - q 1 1 = 4 := by unfold q; decide
+  rw [← conv_sum, total 12 q hp ho hq hd, he, hb]
+
+end LehmerTwentyFive
+
+namespace LehmerDyadic
+
+open LehmerSums Finset
+
+/-- A primitive of 12 a^5 b^5 along the shear b ↦ b+a. The last term makes
+the choice of the odd argument immaterial after doubling modulo 2048. -/
+def raw (a b : ZMod 2048) : ZMod 2048 :=
+  2*a^4*b^6 + 6*a^5*b^5 + 5*a^6*b^4 - a^8*b^2 + a^2*(a^2-1)^3
+
+lemma odd_sq {a : ℕ} (ha : a % 2 = 1) : ∃ s : ZMod 2048, (a:ZMod 2048)^2 = 1+8*s := by
+  have hh : (a:ZMod 8)^2 = 1 :=
+    (show ∀ x : ZMod 8, x.val % 2 = 1 → x^2 = 1 by decide) a (by rw [ZMod.val_natCast]; omega)
+  obtain ⟨s,hs⟩ := (ZMod.intCast_zmod_eq_zero_iff_dvd ((a:ℤ)^2-1) 8).mp
+    (by push_cast; exact sub_eq_zero.mpr hh)
+  refine ⟨s, ?_⟩
+  have he : (a:ℤ)^2 = 1+8*s := by omega
+  exact_mod_cast congrArg (Int.castRingHom (ZMod 2048)) he
+
+set_option maxRecDepth 8192 in
+lemma cube : ∀ x : ZMod 2048, 1024 * x^3 = 1024 * x := by decide +kernel
+
+lemma odd_swap {a b : ℕ} (ha : a % 2 = 1) (hb : b % 2 = 1) :
+    2 * raw a b = 2 * raw b a := by
+  obtain ⟨s, hs⟩ := odd_sq ha
+  obtain ⟨t, ht⟩ := odd_sq hb
+  have key (x y : ZMod 2048) : 1024 * ((1 + 8*x) * y) = 1024*y := by
+    rw [← mul_assoc, mul_add, mul_one, ← mul_assoc, show (1024 : ZMod 2048)*8=0 by decide,
+      zero_mul, add_zero]
+  have h (a b : ZMod 2048) : 2 * raw a b - 2 * raw b a =
+      2 * (a^2 * (a^2-1)^3 - b^2 * (b^2-1)^3 - a^2*b^2*(a^2-b^2)^3) := by
+    unfold raw
+    ring
+  apply sub_eq_zero.mp
+  rw [h,hs,ht]
+  calc
+    _ = 1024*((1+8*s)*s^3) - 1024*((1+8*t)*t^3) -
+      1024*((1+8*s)*((1+8*t)*(s-t)^3)) := by ring
+    _ = 0 := by rw [key, key, key, key, cube, cube, cube]; ring
+
+def q (a b : ℕ) : ZMod 2048 :=
+  if a % 2 = 1 then
+    if b % 2 = 1 then raw (min a b : ℕ) (max a b : ℕ) else raw a b
+  else if b % 2 = 1 then raw b a else 0
+
+lemma symm (a b : ℕ) : q a b = q b a := by
+  unfold q
+  rw [min_comm, max_comm]
+  split_ifs <;> rfl
+
+lemma odd_first (a b : ℕ) (ha : a % 2 = 1) : 2 * q a b = 2 * raw a b := by
+  rw [q, if_pos ha]
+  split_ifs with hb
+  · rcases le_total a b with h|h
+    · rw [min_eq_left h, max_eq_right h]
+    · rw [min_eq_right h, max_eq_left h, odd_swap hb ha]
+  · rfl
+
+lemma shear_diff (a b : ℕ) (hor : a % 2 = 1 ∨ b % 2 = 1) :
+    2 * q a (b+a) - 2 * q a b = 2 * wt 12 a (b+a) := by
+  rcases hor with ha | hb
+  · rw [odd_first _ _ ha, odd_first _ _ ha, wt, Nat.cast_add]
+    unfold raw
+    ring
+  · by_cases ha : a % 2 = 1
+    · rw [odd_first _ _ ha, odd_first _ _ ha, wt, Nat.cast_add]
+      unfold raw
+      ring
+    have hab : (b+a) % 2 = 1 := by omega
+    rw [symm a (b+a), symm a b, odd_first _ _ hab, odd_first _ _ hb]
+    have hs := odd_swap hab hb
+    rw [Nat.cast_add] at hs
+    rw [wt, Nat.cast_add]
+    unfold raw at *
+    linear_combination hs
+
+/-- A discrete primitive of 315 times the boundary term at the odd index 2x+1. -/
+def F (n x : ZMod 2048) : ZMod 2048 :=
+  n^6 * (129024*x^5 - 107520*x^3 + 18816*x^1) +
+    n^5 * (-322560*x^6 + 387072*x^5 + 403200*x^4 - 322560*x^3 - 141120*x^2 + 56448*x^1) +
+    n^4 * (230400*x^7 - 806400*x^6 + 80640*x^5 + 1008000*x^4 - 168000*x^3 - 352800*x^2 + 33360*x^1) +
+    n^3 * (460800*x^7 - 806400*x^6 - 483840*x^5 + 1008000*x^4 + 201600*x^3 - 352800*x^2 - 27360*x^1) +
+    n^2 * (-35840*x^9 + 453120*x^7 - 403200*x^6 - 615552*x^5 + 504000*x^4 + 321440*x^3 - 176400*x^2 - 48828*x^1) +
+    n^1 * (-35840*x^9 + 222720*x^7 - 100800*x^6 - 309120*x^5 + 126000*x^4 + 166880*x^3 - 44100*x^2 - 25740*x^1) +
+    n^0 * (5760*x^7 - 10080*x^6 - 5040*x^5 + 12600*x^4 + 1260*x^3 - 4410*x^2 - 90*x^1)
+
+set_option maxHeartbeats 1800000 in
+lemma step (n x : ZMod 2048) :
+    F n (x+1) - F n x = 315 * raw (2*x+1) (2*n-2*x) := by
+  unfold F raw
+  ring
+
+lemma pairs (f : ℕ → ZMod 2048) (n : ℕ) :
+    (∑ j ∈ Ico 1 (2*n+1), f j) =
+      (∑ i ∈ range n, f (2*i+1)) + ∑ i ∈ range n, f (2*i+2) := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+    rw [show 2*n.succ + 1 = 2*n+2+1 by omega,
+      sum_Ico_succ_top (by omega : 1 ≤ 2*n+2),
+      sum_Ico_succ_top (by omega : 1 ≤ 2*n+1), ih, sum_range_succ, sum_range_succ]
+    ring
+
+lemma front (n : ℕ) :
+    315 * (∑ a ∈ Ico 1 (2*n+1), q a (2*n+1-a)) = 2 * F n n := by
+  let f (i : ℕ) := q (2*i+1) (2*n+1-(2*i+1))
+  have he : (∑ i ∈ range n, q (2*i+2) (2*n+1-(2*i+2))) = ∑ i ∈ range n, f i := by
+    rw [← sum_range_reflect f]
+    apply sum_congr rfl
+    intro i hi
+    have := mem_range.mp hi
+    dsimp only [f]
+    rw [symm (2*i+2)]
+    congr 1 <;> omega
+  have hf : 315 * (∑ i ∈ range n, f i) = F n n := by
+    have hs := sum_range_sub (fun i : ℕ => F n i) n
+    have h0 : F n 0 = 0 := by simp [F]
+    rw [Nat.cast_zero, h0, sub_zero] at hs
+    rw [← hs, mul_sum]
+    apply sum_congr rfl
+    intro i hi
+    have := mem_range.mp hi
+    dsimp only [f]
+    rw [q, if_pos (by omega), if_neg (by omega), Nat.cast_add i 1, Nat.cast_one, step]
+    rw [show 2*n+1-(2*i+1) = 2*n-2*i by omega, Nat.cast_sub (by omega)]
+    push_cast
+    rfl
+  rw [pairs, he]
+  change 315 * ((∑ i ∈ range n, f i) + ∑ i ∈ range n, f i) = _
+  rw [mul_add, hf, two_mul]
+
+lemma boundary {n : ℕ} (hp : Nat.Prime (2*n+1)) :
+    315 * (12 * ((∑ j ∈ range (2*n+1+1), ArithmeticFunction.sigma 5 j *
+      ArithmeticFunction.sigma 5 (2*n+1-j) : ℕ) : ZMod 2048)) = 2 * F n n := by
+  have h : wt 12 1 1 - q 1 1 = 0 := by decide
+  rw [← conv_sum, total 12 q hp (by omega) symm shear_diff, h, mul_zero, add_zero, front]
+
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1500000 in
+/-- Only eight lifts of the old residue modulo 64 occur modulo 512. -/
+lemma check_residue : ∀ x : ZMod 2048, x.val % 32 = 31 →
+    315 * (65*(1+(2*x+1)^11) + 691*(1+(2*x+1)^5)) - 14511 * (2 * F x x) = 0 →
+    (2*x+1).val % 512 = 511 := by decide +kernel
+
+end LehmerDyadic
+
+namespace LehmerTwentyFive
+
+open RamanujanTau LehmerConvolution
+
+set_option maxRecDepth 4096 in
+lemma tau_at_four {p : ℕ} (hp : p.Prime) (h5 : p % 5 = 4) :
+    (τ p : ZMod 25) = (p : ZMod 25) + 1 := by
+  have hc : 12 * (S p : ZMod 25) =
+      F p p - F p 1 + ((p:ZMod 25)-1)*4 := complete hp (hp.eq_two_or_odd.resolve_left (by omega))
+  have he := identity hp.ne_zero
+  rw [LehmerSteps.sigma_prime hp, LehmerSteps.sigma_prime hp] at he
+  have ht := congrArg (Int.castRingHom (ZMod 25)) he
+  simp only [Int.coe_castRingHom] at ht
+  push_cast at ht
+  have tab : ∀ x : ZMod 25, x.val % 5 = 4 →
+      65*(1+x^11) + 691*(1+x^5) - 14511*(F x x - F x 1 + (x-1)*4) =
+        756*(x+1) := by decide +kernel
+  have hx : (p : ZMod 25).val % 5 = 4 := by
+    rw [ZMod.val_natCast, Nat.mod_mod_of_dvd _ (by decide : 5 ∣ 25), h5]
+  have h1 : (21 : ZMod 25) * 756 = 1 := by decide
+  have heq : (756 : ZMod 25) * (τ p : ZMod 25) = 756 * ((p:ZMod 25)+1) := by
+    linear_combination ht + tab p hx - 14511 * hc
+  rw [← one_mul (τ p : ZMod 25), ← h1, mul_assoc, heq, ← mul_assoc, h1, one_mul]
+
+theorem first_value : (τ 13930559 : ZMod 25) = 10 := by
+  rw [tau_at_four (by norm_num) (by decide)]
+  decide
+
+end LehmerTwentyFive
+
+namespace LehmerDyadic
+
+open RamanujanTau LehmerConvolution
+
+/-- A prime zero in the previous class modulo 64 is minus one modulo 512. -/
+lemma refine_zero {p : ℕ} (hp : p.Prime) (hr : p % 64 = 63) (hz : τ p = 0) :
+    p % 512 = 511 := by
+  obtain ⟨n, rfl⟩ : ∃ n : ℕ, p = 2*n+1 := ⟨p/2, by omega⟩
+  have hc : 315 * (12 * (S (2*n+1) : ZMod 2048)) = 2 * F n n := boundary hp
+  have he := identity hp.ne_zero
+  rw [hz, LehmerSteps.sigma_prime hp, LehmerSteps.sigma_prime hp] at he
+  have ht := congrArg (Int.castRingHom (ZMod 2048)) he
+  simp only [Int.coe_castRingHom] at ht
+  push_cast at ht
+  have hh : 315 * (65*(1+(2*(n:ZMod 2048)+1)^11) + 691*(1+(2*(n:ZMod 2048)+1)^5))
+      - 14511 * (2 * F n n) = 0 := by
+    linear_combination -315 * ht + 14511 * hc
+  have h := check_residue n (by rw [ZMod.val_natCast]; omega) hh
+  have hx : ((↑(2*n+1) : ZMod 2048).val) % 512 = 511 := by
+    push_cast
+    exact h
+  rw [ZMod.val_natCast, Nat.mod_mod_of_dvd _ (by decide : 512 ∣ 2048)] at hx
+  exact hx
+
+lemma lower {p : ℕ} (hp : p.Prime) (hr : p % 79603200 = 79603199)
+    (h7 : p % 7 = 3 ∨ p % 7 = 5 ∨ p % 7 = 6) : 557222399 ≤ p := by
   by_contra! hlt
-  have hk : p / 1990080 ≤ 5 := by omega
-  have hd := Nat.mod_add_div p 1990080
-  have hc : p = 7960319 ∨ p = 11940479 := by
-    interval_cases hq : p / 1990080 <;> omega
-  rcases hc with rfl | rfl <;> norm_num at hp
+  have hk : p / 79603200 ≤ 5 := by omega
+  have hd := Nat.mod_add_div p 79603200
+  have hc : p = 318412799 ∨ p = 398015999 := by
+    interval_cases hq : p / 79603200 <;> omega
+  rcases hc with rfl | rfl
+  · exact Nat.not_prime_of_dvd_of_ne (by decide : 157 ∣ 318412799) (by decide) (by decide) hp
+  · exact Nat.not_prime_of_dvd_of_ne (by decide : 103 ∣ 398015999) (by decide) (by decide) hp
+
+end LehmerDyadic
+
+namespace LehmerCheck
+
+open RamanujanTau
+
+set_option maxHeartbeats 3000000 in
+set_option maxRecDepth 8192 in
+/-- The new lower endpoint satisfies every condition of the residual hypothesis. -/
+theorem new_first_candidate : Nat.Prime 557222399 ∧ 557222399 % 79603200 = 79603199 ∧
+    557222399 % 7 = 6 ∧ (τ 557222399 : ZMod 23) = 0 := by
+  refine ⟨by norm_num, by decide, by decide, ?_⟩
+  apply OMA.R_RamanujanTau_lehmer_ramanujan_tau_R1.nonsquare_mod23
+  decide +kernel
+
+/-- Arbitrarily large primes still pass the strengthened sieve. -/
+theorem arbitrarily_large_survivors (N : ℕ) : ∃ p > N, p.Prime ∧ 557222399 ≤ p ∧
+    p % 79603200 = 79603199 ∧ p % 7 = 6 ∧ (τ p : ZMod 23) = 0 := by
+  obtain ⟨p, hlo, hp, hr⟩ := Nat.forall_exists_prime_gt_and_modEq (max N 557222399)
+    (q := 12816115200) (a := 12816115199) (by decide) (by decide)
+  have h23 : p % 23 = 22 := hr.of_dvd (by decide : 23 ∣ 12816115200)
+  refine ⟨p, by omega, hp, by omega, hr.of_dvd (by decide : 79603200 ∣ 12816115200),
+    hr.of_dvd (by decide : 7 ∣ 12816115200), ?_⟩
+  apply OMA.R_RamanujanTau_lehmer_ramanujan_tau_R1.nonsquare_mod23
+  rw [← ZMod.natCast_mod p 23, h23]
+  decide +kernel
+
+end LehmerCheck
 
 set_option maxHeartbeats 800000 in
 theorem OMA.solution : OMA.R_RamanujanTau_lehmer_ramanujan_tau_R1_H4_R1_H2_R1_H2_R2_H2_R1.H1 := by
@@ -1123,22 +1690,24 @@ theorem OMA.solution : OMA.R_RamanujanTau_lehmer_ramanujan_tau_R1_H4_R1_H2_R1_H2
   obtain ⟨h5, h7⟩ := residues hp (by omega) hz
   have hbase : p ≡ 66335 [MOD 66336] := hr
   have h64 := LehmerParity.residue64_of_zero hp (hbase.of_dvd (by decide : 8 ∣ 66336)) hz
-  have hodd : p % 2073 = 2072 := hbase.of_dvd (by decide : 2073 ∣ 66336)
-  have hmod : p ≡ 663359 [MOD (64*2073)*5] :=
-    (Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime (64*2073) 5)).mp
-      ⟨(Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime 64 2073)).mp ⟨h64,hodd⟩,h5⟩
-  change p % 663360 = 663359 at hmod
+  have h512 := LehmerDyadic.refine_zero hp h64 hz
+  have h691 : p % 691 = 690 := hbase.of_dvd (by decide : 691 ∣ 66336)
   have h3 : p % 3 = 2 := hbase.of_dvd (by decide : 3 ∣ 66336)
   have ht := LehmerNine.tau_mod_nine hp h3
   rw [hz, Int.cast_zero] at ht
   have h9 : p % 9 = 8 :=
     (show ∀ x : ZMod 9, 0 = x + 1 → x.val = 8 by decide) p ht
-  have hpart : p ≡ 1990079 [MOD 221120] :=
-    (show p ≡ 663359 [MOD 663360] from hmod).of_dvd (by decide)
-  have hfull : p ≡ 1990079 [MOD 9 * 221120] :=
-    (Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime 9 221120)).mp ⟨h9,hpart⟩
-  change p % 1990080 = 1990079 at hfull
-  exact ⟨lower_bound hp hfull h7, hfull, h7⟩
+  have ht25 := LehmerTwentyFive.tau_at_four hp h5
+  rw [hz, Int.cast_zero] at ht25
+  have h25 : p % 25 = 24 :=
+    (show ∀ x : ZMod 25, 0 = x + 1 → x.val = 24 by decide) p ht25
+  have ha : p ≡ 79603199 [MOD 512 * 691] :=
+    (Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime 512 691)).mp ⟨h512,h691⟩
+  have hb : p ≡ 79603199 [MOD 9 * 25] :=
+    (Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime 9 25)).mp ⟨h9,h25⟩
+  have hnew : p ≡ 79603199 [MOD (512 * 691) * (9 * 25)] :=
+    (Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime (512*691) (9*25))).mp ⟨ha,hb⟩
+  exact ⟨LehmerDyadic.lower hp hnew h7, hnew, h7⟩
 
 /-
 Apache License
