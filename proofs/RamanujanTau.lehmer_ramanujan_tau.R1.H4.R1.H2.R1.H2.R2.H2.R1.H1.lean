@@ -10,7 +10,8 @@ import Mathlib.NumberTheory.ArithmeticFunction.Misc
 
 /-!
 The weight-twelve Eisenstein identity and parity of a cubic convolution
-give the prime coefficient modulo 64. The congruences modulo 5 and 7 follow
+give the prime coefficient modulo 64. The square of the same divisor series
+and the logarithmic derivative give the coefficient modulo 9. The congruences modulo 5 and 7 follow
 from the logarithmic derivative of the Euler product and Eisenstein identities.
 -/
 
@@ -582,6 +583,19 @@ lemma divisor_identity (n : ℕ) (hn : n ≠ 0) :
     - 91 * (sigma 11 n : ℂ) + 19200 * 691 * ((A3 ^ 3).coeff n : ℂ) by
       linear_combination -h / 720)
 
+/-- In characteristic three the cube contains only powers of X with exponent divisible by three. -/
+lemma cube_coeff_dvd_three {n : ℕ} (hn : ¬ 3 ∣ n) : (3 : ℤ) ∣ (A3^3).coeff n := by
+  let f := PowerSeries.map (Int.castRingHom (ZMod 3)) A3
+  let : Fact (Nat.Prime 3) := ⟨by decide⟩
+  have hf := MvPowerSeries.map_frobenius_expand (f := f) 3 (by decide)
+  rw [ZMod.frobenius_zmod, MvPowerSeries.map_id] at hf
+  have hpow : f^3 = expand 3 (by decide) f := hf.symm
+  apply (ZMod.intCast_zmod_eq_zero_iff_dvd _ _).mp
+  change (Int.castRingHom (ZMod 3)) ((A3^3).coeff n) = 0
+  rw [← coeff_map, map_pow]
+  change (f^3).coeff n = 0
+  rw [hpow, coeff_expand_of_not_dvd _ _ _ hn]
+
 end LehmerSieve
 
 end
@@ -999,6 +1013,111 @@ private lemma residues {p : ℕ} (hp : p.Prime) (hlarge : 7 < p) (hz : τ p = 0)
   exact ⟨t5 p (by simpa only [ZMod.val_natCast] using hu 5 (by decide) (by omega)) h5,
     t7 p (by simpa only [ZMod.val_natCast] using hu 7 (by decide) hlarge) h7⟩
 
+namespace LehmerNine
+
+open RamanujanTau ArithmeticFunction PowerSeries LehmerSieve LehmerEuler
+
+set_option maxHeartbeats 800000 in
+private lemma tau_sigma_three {n : ℕ} (hn : ¬ 3 ∣ n) :
+    (τ n : ZMod 3) = (sigma 3 n : ZMod 3) := by
+  have h := divisor_identity n (by intro h; simp [h] at hn)
+  obtain ⟨c, hc⟩ := cube_coeff_dvd_three hn
+  rw [hc] at h
+  have table : ∀ x : ZMod 9, 1382*x^7 - 691*x^3 - 91*x^11 = 600*x^3 := by decide
+  have hs := Finset.sum_congr (s₁ := n.divisors) rfl (fun (d : ℕ) _ => table d)
+  simp only [Finset.sum_sub_distrib, ← Finset.mul_sum] at hs
+  have he : (600 : ZMod 9) * ((τ n : ZMod 9) - (sigma 3 n : ZMod 9)) = 0 := by
+    have hh := congrArg (Int.castRingHom (ZMod 9)) h
+    simp only [Int.coe_castRingHom] at hh
+    push_cast at hh
+    simp only [sigma_apply, Nat.cast_sum, Nat.cast_pow] at hh ⊢
+    have hz : (19200 * 691 : ZMod 9) * 3 = 0 := by decide
+    linear_combination hh + hs + c * hz
+  have hd : (9 : ℤ) ∣ 600 * (τ n - sigma 3 n) :=
+    (ZMod.intCast_zmod_eq_zero_iff_dvd _ _).mp (by push_cast; exact he)
+  have cancel (x : ℤ) (hx : (9 : ℤ) ∣ 600*x) : (3 : ℤ) ∣ x := by omega
+  apply sub_eq_zero.mp
+  exact_mod_cast (ZMod.intCast_zmod_eq_zero_iff_dvd (τ n - sigma 3 n) 3).mpr
+    (cancel _ hd)
+
+private lemma logarithmic_coeff (n : ℕ) :
+    (n - 1 : ℤ) * τ n = -24 * (divisorSeries 1 * Δ).coeff n := by
+  have h := congrArg (coeff n) theta_delta
+  rw [coeff_theta, sub_mul, one_mul, mul_assoc,
+    show (24 : PowerSeries ℤ) = C 24 by simp, map_sub, coeff_C_mul] at h
+  change (n : ℤ) * τ n = τ n - 24 * _ at h
+  linear_combination h
+
+private lemma sigma_vanish {n : ℕ} (hn : n % 3 = 2) :
+    (sigma 3 n : ZMod 3) = 0 := by
+  rw [← tau_sigma_three (by omega : ¬ 3 ∣ n)]
+  have h := congrArg (Int.castRingHom (ZMod 3)) (logarithmic_coeff n)
+  simp only [Int.coe_castRingHom] at h
+  push_cast at h
+  have h2 : (n : ZMod 3) = 2 := by rw [← ZMod.natCast_mod n 3, hn]; rfl
+  simpa [h2, show (24 : ZMod 3) = 0 by decide, show (2 - 1 : ZMod 3) = 1 by decide] using h
+
+private lemma convolution_mod_three {n : ℕ} (hn : n % 3 = 2) :
+    (((divisorSeries 1 * Δ).coeff n : ℤ) : ZMod 3) = (((A3 ^ 2).coeff n : ℤ) : ZMod 3) := by
+  let : Fact (Nat.Prime 3) := ⟨by decide⟩
+  simp only [pow_two, coeff_mul, Int.cast_sum, Int.cast_mul]
+  apply Finset.sum_congr rfl
+  rintro ⟨a,b⟩ hab
+  have hab' : a+b=n := by simpa using hab
+  simp only [divisorSeries, A3, coeff_mk, Int.cast_natCast]
+  change (sigma 1 a : ZMod 3) * (τ b : ZMod 3) = (sigma 3 a : ZMod 3) * (sigma 3 b : ZMod 3)
+  rw [← LehmerCongruences.sigma_fermat 3 a]
+  by_cases hb : 3 ∣ b
+  · rw [sigma_vanish (n := a) (by omega), zero_mul, zero_mul]
+  · rw [tau_sigma_three hb]
+
+private lemma square_coeff {n : ℕ} (hn : n ≠ 0) :
+    120 * (A3^2).coeff n = (sigma 7 n : ℤ) - sigma 3 n := by
+  have h : (LehmerEisenstein.series 3 240)^2 = LehmerEisenstein.series 7 480 :=
+    LehmerEisenstein.four_squared
+  have hs : C (57600 : ℤ) * A3^2 + C (480 : ℤ) * A3 + 1 =
+      LehmerEisenstein.series 7 480 := by
+    rw [← h]
+    change _ = (1 + C (240 : ℤ) * A3)^2
+    simp only [map_ofNat]
+    ring
+  have hc := congrArg (coeff n) hs
+  simp only [map_add, coeff_C_mul, coeff_one, if_neg hn, LehmerEisenstein.coeff_series,
+    A3, coeff_mk] at hc
+  change 57600 * (A3^2).coeff n + 480 * (sigma 3 n : ℤ) + 0 = 480 * (sigma 7 n : ℤ) at hc
+  linarith only [hc]
+
+/-- For a prime equal to two modulo three the tau coefficient equals p+1 modulo nine. -/
+theorem tau_mod_nine {p : ℕ} (hp : p.Prime) (hr : p % 3 = 2) :
+    (τ p : ZMod 9) = (p : ZMod 9) + 1 := by
+  have hc := convolution_mod_three hr
+  have hd : (3 : ℤ) ∣ (divisorSeries 1 * Δ).coeff p - (A3 ^ 2).coeff p :=
+    (ZMod.intCast_zmod_eq_zero_iff_dvd _ _).mp (by push_cast; exact sub_eq_zero.mpr hc)
+  obtain ⟨k, hk⟩ := hd
+  have hs := square_coeff hp.ne_zero
+  rw [LehmerSteps.sigma_prime hp, LehmerSteps.sigma_prime hp] at hs
+  push_cast at hs
+  have he : 5 * ((p : ℤ)-1) * τ p + (p : ℤ)^7 - (p : ℤ)^3 = -360*k := by
+    linear_combination 5 * logarithmic_coeff p - 120 * hk - hs
+  have hz := congrArg (Int.castRingHom (ZMod 9)) he
+  simp only [Int.coe_castRingHom] at hz
+  push_cast at hz
+  have tab : ∀ x y : ZMod 9, x.val % 3 = 2 → 5*(x-1)*y+x^7-x^3 = 0 → y = x+1 := by decide
+  apply tab p _ (by rw [ZMod.val_natCast]; omega)
+  simpa [show (360 : ZMod 9) = 0 by decide] using hz
+
+end LehmerNine
+
+private lemma lower_bound {p : ℕ} (hp : p.Prime) (hr : p % 1990080 = 1990079)
+    (h7 : p % 7 = 3 ∨ p % 7 = 5 ∨ p % 7 = 6) : 13930559 ≤ p := by
+  by_contra! hlt
+  have hk : p / 1990080 ≤ 5 := by omega
+  have hd := Nat.mod_add_div p 1990080
+  have hc : p = 7960319 ∨ p = 11940479 := by
+    interval_cases hq : p / 1990080 <;> omega
+  rcases hc with rfl | rfl <;> norm_num at hp
+
+set_option maxHeartbeats 800000 in
 theorem OMA.solution : OMA.R_RamanujanTau_lehmer_ramanujan_tau_R1_H4_R1_H2_R1_H2_R2_H2_R1.H1 := by
   intro p hp hlo hr hz
   obtain ⟨h5, h7⟩ := residues hp (by omega) hz
@@ -1009,11 +1128,17 @@ theorem OMA.solution : OMA.R_RamanujanTau_lehmer_ramanujan_tau_R1_H4_R1_H2_R1_H2
     (Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime (64*2073) 5)).mp
       ⟨(Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime 64 2073)).mp ⟨h64,hodd⟩,h5⟩
   change p % 663360 = 663359 at hmod
-  refine ⟨?_, hmod, h7⟩
-  by_contra! hc
-  clear h5 h7 h64 hodd hr hbase hz
-  have hcases : p = 1990079 ∨ p = 2653439 := by omega
-  rcases hcases with rfl | rfl <;> norm_num at hp
+  have h3 : p % 3 = 2 := hbase.of_dvd (by decide : 3 ∣ 66336)
+  have ht := LehmerNine.tau_mod_nine hp h3
+  rw [hz, Int.cast_zero] at ht
+  have h9 : p % 9 = 8 :=
+    (show ∀ x : ZMod 9, 0 = x + 1 → x.val = 8 by decide) p ht
+  have hpart : p ≡ 1990079 [MOD 221120] :=
+    (show p ≡ 663359 [MOD 663360] from hmod).of_dvd (by decide)
+  have hfull : p ≡ 1990079 [MOD 9 * 221120] :=
+    (Nat.modEq_and_modEq_iff_modEq_mul (by decide : Nat.Coprime 9 221120)).mp ⟨h9,hpart⟩
+  change p % 1990080 = 1990079 at hfull
+  exact ⟨lower_bound hp hfull h7, hfull, h7⟩
 
 /-
 Apache License
